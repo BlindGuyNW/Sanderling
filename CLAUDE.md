@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Sanderling reads the UI tree out of the memory of a running 64-bit EVE Online client process (read-only — it never injects into or writes to the game client). Three components live here:
 
-- `implement/read-memory-64-bit/` — C# / .NET 9 (Windows-only). Library + CLI (`read-memory-64-bit.exe`) that walks the game client's CPython objects and emits the UI tree as JSON.
+- `implement/read-memory-64-bit/` — C# / .NET 10 (Windows-only). Library + CLI (`read-memory-64-bit.exe`) that walks the game client's CPython objects and emits the UI tree as JSON.
 - `implement/alternate-ui/` — the Elm frontend (browser page) that consumes that JSON, parses it into game-domain types, and renders it as HTML. Compiled to a standalone HTML file with the [Pine](https://github.com/pine-vm/pine) tool's `pine make` (the stock `elm` binary is not installed here); Pine is a **build tool only** in this fork.
 - `implement/alternate-ui-host/` — the ASP.NET backend serving that frontend and `/api`: UI-root search, memory reads, and input effects. It references the reader as an ordinary **project reference**, so a reader change reaches the UI by rebuilding and restarting — no pinning, no ceremony. It replaced the Pine web service in 2026-07 (`implement/alternate-ui/PLAN-dotnet-host.md` records why and what remains); the old backend files (`Backend/Main.elm`, `EveOnline/VolatileProcess.csx`) are still in the tree as the rollback path until plan phase 3 deletes them, but nothing runs them.
 
@@ -22,7 +22,7 @@ dotnet publish ./implement/read-memory-64-bit/read-memory-64-bit.csproj -c Relea
 
 `implement/read-memory-64-bit/build.bat` is a shorthand for `dotnet publish -p:Platform=x64`. CI (`.github/workflows/test-and-publish.yml`) additionally publishes a separate-assemblies variant for upstream's release flow; nothing in this fork consumes it.
 
-Alternate UI (requires `pine` on PATH for the frontend compile — download from the pine-vm releases page; needs the .NET 9 SDK):
+Alternate UI (requires `pine` on PATH for the frontend compile — download from the pine-vm releases page; needs the .NET 10 SDK):
 
 ```powershell
 # builds the frontend (pine make) and the host (dotnet build), then serves both

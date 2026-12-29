@@ -122,7 +122,7 @@ directly: a running exe locks the files the next build needs to overwrite, so a 
 instance on another port would break every later build. (Mirrors how the pine version
 gave each port its own process store.)
 #>
-$binPath = Join-Path $hostProjectPath 'bin/Release/net9.0-windows'
+$binPath = Join-Path $hostProjectPath 'bin/Release/net10.0-windows'
 $runPath = Join-Path $env:LOCALAPPDATA "Sanderling/alternate-ui-host-run-$Port"
 New-Item -ItemType Directory -Force $runPath | Out-Null
 Copy-Item (Join-Path $binPath '*') $runPath -Recurse -Force
