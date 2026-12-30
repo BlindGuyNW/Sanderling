@@ -9,9 +9,23 @@ namespace read_memory_64_bit;
 
 public class EveOnline64
 {
+    /*
+     * Tries the regions that can hold the objects first and falls back to scanning everything, so a
+     * client that allocates differently than we expect costs time rather than a missing UI root.
+     * */
     static public IImmutableList<ulong> EnumeratePossibleAddressesForUIRootObjectsFromProcessId(int processId)
     {
-        var memoryReader = new MemoryReaderFromLiveProcess(processId);
+        var fromLikelyRegions = UIRootSearch.EnumerateCandidatesInLikelyRegions(processId);
+
+        if (0 < fromLikelyRegions.Count)
+            return fromLikelyRegions;
+
+        return EnumeratePossibleAddressesForUIRootObjectsInAllRegionsFromProcessId(processId);
+    }
+
+    static public IImmutableList<ulong> EnumeratePossibleAddressesForUIRootObjectsInAllRegionsFromProcessId(int processId)
+    {
+        using var memoryReader = new MemoryReaderFromLiveProcess(processId);
 
         var (committedMemoryRegions, _) = ReadCommittedMemoryRegionsWithoutContentFromProcessId(processId);
 

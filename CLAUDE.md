@@ -72,6 +72,7 @@ C# side (`implement/read-memory-64-bit/`):
 
 Backend (`implement/alternate-ui-host/`, ASP.NET minimal API):
 - `VolatileHost.cs` — the request handlers ported from the retired `VolatileProcess.csx`: `ListGameClientProcesses`, `SearchUIRootAddress` (background task; the frontend polls until completed), `ReadFromWindow`, and effect sequences. Calls `read_memory_64_bit` through the project reference.
+- `UIRootAddressSearch.cs` — finds the UI root once per client process (id + start time) and saves it in `%LOCALAPPDATA%\Sanderling\ui-root-addresses.txt`, so a restarted host reconnects in ~0.2 s after checking the address. A fresh search (`UIRootSearch.cs` in the reader) skips graphics memory and took 15-19 s against ~50 s for scanning everything (measured 2026-12-29); the full scan remains as the fallback.
 - `InputViaWindowMessages.cs` — posts `WM_MOUSE*` / `WM_KEY*` to the game window; see "Input to the game client" below. The focus-stealing foreground path was deliberately not ported.
 - `Program.cs` — routes, plus `EnvelopeAdapter`: until plan phase 3, the frontend still posts the Pine-*generated* encoding of the request (tags array-wrapped, `{"VirtualKeyCodeFromInt":[n]}`), which the adapter translates to the DTOs; responses are wrapped back in `RunInVolatileProcessCompleteResponse`.
 

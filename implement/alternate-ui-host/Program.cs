@@ -76,6 +76,8 @@ public static class Program
         //  The pine backend serves the frontend for every non-API route; keep that behaviour.
         app.MapFallback(() => ServeFrontend(enableInspector: false));
 
+        Task.Run(VolatileHost.StartSearchingUIRootAddresses);
+
         app.Run();
     }
 

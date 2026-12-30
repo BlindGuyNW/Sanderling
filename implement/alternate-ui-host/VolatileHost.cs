@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -172,33 +171,6 @@ public static class VolatileHost
 
     static readonly System.Diagnostics.Stopwatch generalStopwatch = System.Diagnostics.Stopwatch.StartNew();
 
-    static readonly ConcurrentDictionary<int, SearchUIRootAddressTask> searchUIRootAddressTasks = new();
-
-    class SearchUIRootAddressTask
-    {
-        public Request.SearchUIRootAddressStructure request;
-
-        public TimeSpan beginTime;
-
-        public Response.SearchUIRootAddressCompletedStruct completed;
-
-        public SearchUIRootAddressTask(Request.SearchUIRootAddressStructure request)
-        {
-            this.request = request;
-            beginTime = generalStopwatch.Elapsed;
-
-            System.Threading.Tasks.Task.Run(() =>
-            {
-                var uiTreeRootAddress = FindUIRootAddressFromProcessId(request.processId);
-
-                completed = new Response.SearchUIRootAddressCompletedStruct
-                {
-                    uiRootAddress = uiTreeRootAddress?.ToString()
-                };
-            });
-        }
-    }
-
     /*
     Same wire entry point the .csx exposed (`InterfaceToHost_Request`): the hand-written inner
     JSON in, the response JSON out. Not used by the phase-1 envelope adapter (which translates
@@ -227,17 +199,14 @@ public static class VolatileHost
 
         if (request.SearchUIRootAddress != null)
         {
-            var searchTask =
-                searchUIRootAddressTasks.GetOrAdd(
-                    request.SearchUIRootAddress.processId,
-                    _ => new SearchUIRootAddressTask(request.SearchUIRootAddress));
-
             return new Response
             {
                 SearchUIRootAddressResponse = new Response.SearchUIRootAddressResponseStruct
                 {
                     processId = request.SearchUIRootAddress.processId,
-                    stage = SearchUIRootAddressTaskAsResponseStage(searchTask)
+                    stage =
+                        SearchUIRootAddressResponseStage(
+                            UIRootAddressSearch.ForProcess(request.SearchUIRootAddress.processId))
                 },
             };
         }
@@ -348,42 +317,37 @@ public static class VolatileHost
         return null;
     }
 
-    static Response.SearchUIRootAddressStage SearchUIRootAddressTaskAsResponseStage(SearchUIRootAddressTask task)
+    static Response.SearchUIRootAddressStage SearchUIRootAddressResponseStage(UIRootAddressSearch search)
     {
-        return task.completed switch
+        //  No search means there is no such process, so there is nothing to find either.
+        if (search is null || search.CompletedOutcome is not null)
         {
-            Response.SearchUIRootAddressCompletedStruct completed =>
-            new Response.SearchUIRootAddressStage { SearchUIRootAddressCompleted = completed },
-
-            _ => new Response.SearchUIRootAddressStage
+            return new Response.SearchUIRootAddressStage
             {
-                SearchUIRootAddressInProgress = new Response.SearchUIRootAddressInProgressStruct
+                SearchUIRootAddressCompleted = new Response.SearchUIRootAddressCompletedStruct
                 {
-                    searchBeginTimeMilliseconds = (long)task.beginTime.TotalMilliseconds,
-                    currentTimeMilliseconds = generalStopwatch.ElapsedMilliseconds,
+                    uiRootAddress = search?.CompletedOutcome.Address?.ToString()
                 }
+            };
+        }
+
+        var currentTimeMilliseconds = generalStopwatch.ElapsedMilliseconds;
+
+        return new Response.SearchUIRootAddressStage
+        {
+            SearchUIRootAddressInProgress = new Response.SearchUIRootAddressInProgressStruct
+            {
+                searchBeginTimeMilliseconds = currentTimeMilliseconds - search.Elapsed.ElapsedMilliseconds,
+                currentTimeMilliseconds = currentTimeMilliseconds,
             }
         };
     }
 
-    static ulong? FindUIRootAddressFromProcessId(int processId)
+    //  Called when the host starts, so the search is under way before the page asks for it.
+    public static void StartSearchingUIRootAddresses()
     {
-        var candidatesAddresses =
-            read_memory_64_bit.EveOnline64.EnumeratePossibleAddressesForUIRootObjectsFromProcessId(processId);
-
-        using (var memoryReader = new read_memory_64_bit.MemoryReaderFromLiveProcess(processId))
-        {
-            var uiTrees =
-                candidatesAddresses
-                .Select(candidateAddress => read_memory_64_bit.EveOnline64.ReadUITreeFromAddress(candidateAddress, memoryReader, 99))
-                .ToList();
-
-            return
-                uiTrees
-                .OrderByDescending(uiTree => uiTree?.EnumerateSelfAndDescendants().Count() ?? -1)
-                .FirstOrDefault()
-                ?.pythonObjectAddress;
-        }
+        foreach (var process in GetWindowsProcessesLookingLikeEVEOnlineClient())
+            UIRootAddressSearch.StartAhead(process.Id, process.MainWindowTitle);
     }
 
     static void ExecuteEffectOnWindowViaMessages(
@@ -476,6 +440,9 @@ public static class VolatileHost
                 };
             })
             .ToList();
+
+        foreach (var process in processes)
+            UIRootAddressSearch.StartAhead(process.processId, process.mainWindowTitle);
 
         return processes;
     }
