@@ -70,6 +70,10 @@ public static class WinApi
     [DllImport("user32.dll", SetLastError = true)]
     static public extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    static public extern IntPtr SendMessageTimeout(
+        IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeoutMilliseconds, out IntPtr result);
+
     [DllImport("user32.dll")]
     static public extern bool GetCursorPos(out Point lpPoint);
 
@@ -127,6 +131,8 @@ public static class InputViaWindowMessages
     static readonly System.Diagnostics.Stopwatch sinceLastMouseMove = new System.Diagnostics.Stopwatch();
 
     static int mouseButtonsDown = 0;
+
+    static bool mouseMessagePending = false;
 
     static IntPtr LParamFromLocation(int x, int y) =>
         new IntPtr((long)((((uint)y & 0xFFFF) << 16) | ((uint)x & 0xFFFF)));
@@ -189,6 +195,8 @@ public static class InputViaWindowMessages
     {
         lock (mutex)
         {
+            WaitForClientToProcessMouseMessages(windowHandle);
+
             EnsureCursorInsideClientArea(windowHandle);
 
             lastMouseLocation = new WinApi.Point(x, y);
@@ -197,6 +205,8 @@ public static class InputViaWindowMessages
                 windowHandle, WM_MOUSEMOVE, new IntPtr(mouseButtonsDown), LParamFromLocation(x, y));
 
             sinceLastMouseMove.Restart();
+
+            mouseMessagePending = true;
         }
     }
 
@@ -205,6 +215,8 @@ public static class InputViaWindowMessages
         lock (mutex)
         {
             WaitForClientToPickUpMouseMove();
+
+            WaitForClientToProcessMouseMessages(windowHandle);
 
             var isLeft = virtualKeyCode == VK_LBUTTON;
 
@@ -215,6 +227,8 @@ public static class InputViaWindowMessages
                 isLeft ? WM_LBUTTONDOWN : WM_RBUTTONDOWN,
                 new IntPtr(mouseButtonsDown),
                 LParamFromLocation(lastMouseLocation.x, lastMouseLocation.y));
+
+            mouseMessagePending = true;
         }
     }
 
@@ -222,6 +236,8 @@ public static class InputViaWindowMessages
     {
         lock (mutex)
         {
+            WaitForClientToProcessMouseMessages(windowHandle);
+
             var isLeft = virtualKeyCode == VK_LBUTTON;
 
             mouseButtonsDown &= ~(isLeft ? MK_LBUTTON : MK_RBUTTON);
@@ -231,6 +247,8 @@ public static class InputViaWindowMessages
                 isLeft ? WM_LBUTTONUP : WM_RBUTTONUP,
                 new IntPtr(mouseButtonsDown),
                 LParamFromLocation(lastMouseLocation.x, lastMouseLocation.y));
+
+            mouseMessagePending = true;
         }
     }
 
@@ -250,6 +268,8 @@ public static class InputViaWindowMessages
     {
         lock (mutex)
         {
+            WaitForClientToProcessMouseMessages(windowHandle);
+
             EnsureCursorInsideClientArea(windowHandle);
 
             lastMouseLocation = new WinApi.Point(x, y);
@@ -259,7 +279,11 @@ public static class InputViaWindowMessages
 
             sinceLastMouseMove.Restart();
 
+            mouseMessagePending = true;
+
             WaitForClientToPickUpMouseMove();
+
+            WaitForClientToProcessMouseMessages(windowHandle);
 
             var screenPoint = new WinApi.Point(x, y);
 
@@ -301,6 +325,37 @@ public static class InputViaWindowMessages
     static public void TypeCharacter(IntPtr windowHandle, int characterCode)
     {
         WinApi.PostMessage(windowHandle, WM_CHAR, new IntPtr(characterCode), new IntPtr(1));
+    }
+
+    /*
+    Wait until the client has worked through the mouse messages posted so far.
+
+    A fixed wait only fits a client that draws quickly. Behind the browser on a machine short of
+    memory it was measured at 218 ms per frame, with single frames over 800 ms (2026-12-29), and
+    then most presses were hit-tested against a pointer position from before the move and lost.
+
+    WM_NULL does nothing, but the client answers it only when it gets to its message queue, which
+    is once per frame. One answer is not enough: a sent message overtakes the posted ones, so the
+    first answer can come from just before the client takes our message, the second from after it.
+    */
+    static void WaitForClientToProcessMouseMessages(IntPtr windowHandle)
+    {
+        const uint WM_NULL = 0;
+        const uint SMTO_ABORTIFHUNG = 2;
+
+        if (!mouseMessagePending)
+            return;
+
+        mouseMessagePending = false;
+
+        for (var i = 0; i < 2; ++i)
+        {
+            if (WinApi.SendMessageTimeout(
+                windowHandle, WM_NULL, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 1500, out _) == IntPtr.Zero)
+            {
+                return;
+            }
+        }
     }
 
     static void WaitForClientToPickUpMouseMove()

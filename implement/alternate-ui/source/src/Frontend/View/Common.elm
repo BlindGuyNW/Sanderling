@@ -21,6 +21,7 @@ module Frontend.View.Common exposing
     , pageControl
     , prose
     , section
+    , SliderTarget
     , sliderControl
     , textAreaControl
     , textFieldControl
@@ -57,6 +58,16 @@ input to the game client, if we can at all, and how deeply nested in the page it
 type alias Context event =
     { inputRoute : Maybe (InputRoute event)
     , headingLevel : Int
+    , sliderTarget : Maybe SliderTarget
+    }
+
+
+{-| The value the player asked of a slider while the client has yet to show it. `nodeAddress` is the
+`pythonObjectAddress` of the slider's track.
+-}
+type alias SliderTarget =
+    { nodeAddress : String
+    , percent : Int
     }
 
 
@@ -561,7 +572,11 @@ entryHtml context entry =
             Just target ->
                 case ( entry.sliderPercent, entry.fieldText ) of
                     ( Just percent, _ ) ->
-                        sliderElement context.inputRoute entry.label percent target.node
+                        sliderElement
+                            context.inputRoute
+                            entry.label
+                            (sliderPercentToPresent context.sliderTarget target.node percent)
+                            target.node
 
                     ( Nothing, Just field ) ->
                         if field.multiLine then
@@ -598,9 +613,46 @@ tooltipGestureDecoder inputRoute node =
             )
 
 
+{-| `Json.Decode.oneOf` for event handlers. Never hand a plain `oneOf` to an event attribute.
+
+To decide whether to replace a handler, Elm's virtual DOM compares the old decoder with the new
+one, and its comparison takes any two `oneOf` decoders for equal: it loops up to the `length` of
+an Elm list, which has none. So the handler from the first render stays forever, along with the
+value and the node it captured. Every arrow key on a slider counted from the value the slider had
+when it first appeared (found 2026-12-29). An `andThen` is compared by its function, which is a new
+one on every render.
+
+-}
+firstMatchingGesture : List (Json.Decode.Decoder a) -> Json.Decode.Decoder a
+firstMatchingGesture decoders =
+    Json.Decode.succeed ()
+        |> Json.Decode.andThen (\() -> Json.Decode.oneOf decoders)
+
+
 tooltipGestureAttribute : InputRoute event -> UITreeNodeWithDisplayRegion -> Html.Attribute event
 tooltipGestureAttribute inputRoute node =
     HE.preventDefaultOn "keydown" (tooltipGestureDecoder inputRoute node)
+
+
+{-| What a slider stands at as far as the player is concerned: what they last asked for while that
+is still on its way, and what the client shows otherwise.
+
+Setting a slider takes a slow client a second or two. Counting each key from the last reading
+therefore made ten quick presses ask for the same value ten times.
+
+-}
+sliderPercentToPresent : Maybe SliderTarget -> UITreeNodeWithDisplayRegion -> Int -> Int
+sliderPercentToPresent maybeSliderTarget node percentFromReading =
+    case maybeSliderTarget of
+        Nothing ->
+            percentFromReading
+
+        Just sliderTarget ->
+            if sliderTarget.nodeAddress == node.uiNode.pythonObjectAddress then
+                sliderTarget.percent
+
+            else
+                percentFromReading
 
 
 {-| A slider of the game client, as the `role="slider"` element a screen reader expects: it
@@ -667,7 +719,7 @@ sliderElement maybeInputRoute label percent node =
                 , HA.attribute "aria-valuenow" (String.fromInt percent)
                 , HA.attribute "aria-valuetext" (String.fromInt percent ++ " %")
                 , HE.preventDefaultOn "keydown"
-                    (Json.Decode.oneOf [ tooltipGestureDecoder inputRoute node, keyDecoder ])
+                    (firstMatchingGesture [ tooltipGestureDecoder inputRoute node, keyDecoder ])
                 ]
                 [ Html.text labelWithValue ]
 
@@ -770,7 +822,7 @@ textFieldElement maybeInputRoute label currentText node =
                         (label ++ " (Ctrl+Enter presses Enter in the game)")
                     , HA.attribute "value" gameContent
                     , HE.preventDefaultOn "keydown"
-                        (Json.Decode.oneOf [ tooltipGestureDecoder inputRoute node, sendGestureDecoder ])
+                        (firstMatchingGesture [ tooltipGestureDecoder inputRoute node, sendGestureDecoder ])
                     , HE.on "blur" (changedContentDecoder |> Json.Decode.map (sendEvent False))
                     ]
                     []
@@ -897,7 +949,7 @@ textAreaElement maybeInputRoute label currentText node =
                         , HA.rows 6
                         , HA.property "defaultValue" (Json.Encode.string content)
                         , HE.preventDefaultOn "keydown"
-                            (Json.Decode.oneOf [ tooltipGestureDecoder inputRoute node, controlEnterDecoder ])
+                            (firstMatchingGesture [ tooltipGestureDecoder inputRoute node, controlEnterDecoder ])
                         ]
                         []
                     , Html.button

@@ -169,6 +169,8 @@ public static class VolatileHost
 {
     static int readingFromGameCount = 0;
 
+    static readonly object effectSequenceLock = new();
+
     static readonly System.Diagnostics.Stopwatch generalStopwatch = System.Diagnostics.Stopwatch.StartNew();
 
     /*
@@ -299,13 +301,18 @@ public static class VolatileHost
                 };
             }
 
-            foreach (var sequenceElement in request.EffectSequenceOnWindow.task)
+            //  Requests run concurrently. Without this, repeating a key interleaves the presses, moves
+            //  and releases of several gestures, which the client sees as one garbled drag.
+            lock (effectSequenceLock)
             {
-                if (sequenceElement?.effect != null)
-                    ExecuteEffectOnWindowViaMessages(sequenceElement.effect, windowHandle);
+                foreach (var sequenceElement in request.EffectSequenceOnWindow.task)
+                {
+                    if (sequenceElement?.effect != null)
+                        ExecuteEffectOnWindowViaMessages(sequenceElement.effect, windowHandle);
 
-                if (sequenceElement?.delayMilliseconds != null)
-                    System.Threading.Thread.Sleep(sequenceElement.delayMilliseconds.Value);
+                    if (sequenceElement?.delayMilliseconds != null)
+                        System.Threading.Thread.Sleep(sequenceElement.delayMilliseconds.Value);
+                }
             }
 
             return new Response

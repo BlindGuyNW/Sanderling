@@ -125,6 +125,7 @@ type alias State =
     , parsedUITreeView : ParsedUITreeViewState
     , tooltipInspection : TooltipInspectionState
     , inputSequence : InputSequenceState
+    , sliderTarget : Maybe SliderTargetState
     }
 
 
@@ -148,6 +149,51 @@ type alias InputSequenceState =
     { inFlight : Bool
     , queued : List UserInputSendInputToUINodeStructure
     }
+
+
+{-| A slider value the player asked for, shown in place of the client's until the client has had
+time to apply it. `answeredTimeMilli` is when the host finished sending the last of it. After that
+the reading takes over again, so a value the client did not take does not stay on the page.
+-}
+type alias SliderTargetState =
+    { target : Frontend.View.Common.SliderTarget
+    , answeredTimeMilli : Maybe Int
+    }
+
+
+sliderTargetSettleMilliseconds : Int
+sliderTargetSettleMilliseconds =
+    2000
+
+
+sliderTargetFromInput : UserInputSendInputToUINodeStructure -> Maybe Frontend.View.Common.SliderTarget
+sliderTargetFromInput sendInput =
+    case sendInput.input of
+        MouseClickAtHorizontalFraction fraction ->
+            Just
+                { nodeAddress = sendInput.uiNode.uiNode.pythonObjectAddress
+                , percent = round (fraction * 100)
+                }
+
+        _ ->
+            Nothing
+
+
+{-| Add an input to the queue. A slider value replaces one for the same slider that is still
+waiting right before it, because only the last value asked for matters.
+-}
+enqueueInput : UserInputSendInputToUINodeStructure -> List UserInputSendInputToUINodeStructure -> List UserInputSendInputToUINodeStructure
+enqueueInput sendInput queued =
+    case ( sliderTargetFromInput sendInput, List.reverse queued ) of
+        ( Just target, last :: earlierReversed ) ->
+            if (sliderTargetFromInput last |> Maybe.map .nodeAddress) == Just target.nodeAddress then
+                List.reverse (sendInput :: earlierReversed)
+
+            else
+                queued ++ [ sendInput ]
+
+        _ ->
+            queued ++ [ sendInput ]
 
 
 {-| The Shift+F11 gesture: hover a node of the game client, then read back the tooltip the client
@@ -290,6 +336,7 @@ type ResponseFromServer
 
 type alias InputRouteConfig =
     { windowId : EveOnline.VolatileProcessInterface.WindowId
+    , sliderTarget : Maybe Frontend.View.Common.SliderTarget
     }
 
 
@@ -320,6 +367,7 @@ init _ url navigationKey =
     , parsedUITreeView = { expandedNodes = [], focused = [] }
     , tooltipInspection = NoTooltipInspection
     , inputSequence = { inFlight = False, queued = [] }
+    , sliderTarget = Nothing
     }
         |> update (UrlChange url)
 
@@ -735,6 +783,14 @@ update event stateBefore =
 
                         sequenceBefore =
                             stateBefore.inputSequence
+
+                        sliderTarget =
+                            case sliderTargetFromInput sendInput of
+                                Just target ->
+                                    Just { target = target, answeredTimeMilli = Nothing }
+
+                                Nothing ->
+                                    stateBefore.sliderTarget
                     in
                     if sequenceBefore.inFlight then
                         {- Note that the queued item is the request as the player raised it, not
@@ -744,13 +800,17 @@ update event stateBefore =
                         -}
                         ( { stateBefore
                             | inputSequence =
-                                { sequenceBefore | queued = sequenceBefore.queued ++ [ sendInput ] }
+                                { sequenceBefore | queued = enqueueInput sendInput sequenceBefore.queued }
+                            , sliderTarget = sliderTarget
                           }
                         , Cmd.none
                         )
 
                     else
-                        ( { state | inputSequence = { sequenceBefore | inFlight = True } }
+                        ( { state
+                            | inputSequence = { sequenceBefore | inFlight = True }
+                            , sliderTarget = sliderTarget
+                          }
                         , requestSendInputToGameClient
                         )
 
@@ -789,7 +849,14 @@ continueInputSequenceQueue stateBefore =
     in
     case sequenceBefore.queued of
         [] ->
-            ( { stateBefore | inputSequence = { sequenceBefore | inFlight = False } }, Cmd.none )
+            ( { stateBefore
+                | inputSequence = { sequenceBefore | inFlight = False }
+                , sliderTarget =
+                    stateBefore.sliderTarget
+                        |> Maybe.map (\slider -> { slider | answeredTimeMilli = Just stateBefore.timeMilli })
+              }
+            , Cmd.none
+            )
 
         next :: rest ->
             { stateBefore | inputSequence = { inFlight = False, queued = rest } }
@@ -1257,6 +1324,17 @@ integrateBackendResponse { request, result } stateBefore =
                                 , lastPendingRequestToReadFromGameClientTimeMilli = Nothing
                             }
                         , tooltipInspection = tooltipInspection
+                        , sliderTarget =
+                            case stateBefore.sliderTarget |> Maybe.andThen .answeredTimeMilli of
+                                Nothing ->
+                                    stateBefore.sliderTarget
+
+                                Just answeredTimeMilli ->
+                                    if answeredTimeMilli + sliderTargetSettleMilliseconds <= stateBefore.timeMilli then
+                                        Nothing
+
+                                    else
+                                        stateBefore.sliderTarget
                     }
 
         {- The hover of a tooltip inspection is sent as an effect sequence that ends in the wait
@@ -1810,7 +1888,9 @@ viewSourceFromLiveProcess state =
                                 |> Html.button [ HE.onClick (UserInputDownloadJsonFile parsedReadMemoryResult.memoryReading.serialRepresentationJson) ]
 
                         inputRoute =
-                            { windowId = parsedReadMemoryResult.windowId }
+                            { windowId = parsedReadMemoryResult.windowId
+                            , sliderTarget = state.sliderTarget |> Maybe.map .target
+                            }
 
                         parsedHtml =
                             case parsedReadMemoryResult.memoryReading.parseResult of
@@ -1995,6 +2075,7 @@ viewContextFromInputRouteConfig : Maybe InputRouteConfig -> Int -> Frontend.View
 viewContextFromInputRouteConfig maybeInputRouteConfig headingLevel =
     { inputRoute = maybeInputRouteConfig |> Maybe.map inputRouteFromInputConfig
     , headingLevel = headingLevel
+    , sliderTarget = maybeInputRouteConfig |> Maybe.andThen .sliderTarget
     }
 
 
@@ -3157,6 +3238,11 @@ inputRouteFromInputConfig inputRouteConfig =
                        quick to answer.
                     -}
                     MouseHover ->
+                        Nothing
+
+                    --  Sliders are set from the keyboard too, and the value the next key counts
+                    --  from has to be known by the time that key arrives.
+                    MouseClickAtHorizontalFraction _ ->
                         Nothing
 
                     _ ->
